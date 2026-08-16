@@ -1,0 +1,12 @@
+services:
+  pipeline:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: amr-kmer-pipeline:phase0
+    working_dir: /app
+    volumes:
+      - ./data:/app/data
+      - ./src:/app/src
+      - ./scripts:/app/scripts
+    command: ["bash", "scripts/smoke_test.sh"]
