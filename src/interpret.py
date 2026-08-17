@@ -226,7 +226,9 @@ def run_interpretation(config: InterpretConfig) -> Path:
     slug = slugify_antibiotic(config.antibiotic)
     out_dir = config.out_dir
     model_path = out_dir / "models" / f"xgb_{slug}.json"
-    selected_path = out_dir / "selected_feature_indices.npy"
+    selected_path = out_dir / f"selected_feature_indices_{slug}.npy"
+    if not selected_path.is_file():
+        selected_path = out_dir / "selected_feature_indices.npy"
     vocab_path = config.vocab_path
     if vocab_path is None:
         vocab_path = DEFAULT_VOCAB_PARQUET if DEFAULT_VOCAB_PARQUET.is_file() else DEFAULT_VOCAB_CSV
@@ -253,9 +255,9 @@ def run_interpretation(config: InterpretConfig) -> Path:
         raise InterpretError(f"shap_values failed: {exc}") from exc
     shap_matrix = unpack_shap_values(raw, design.shape[0], design.shape[1])
     top = rank_kmers(shap_matrix, vocab, config.top_n)
-    csv_path = out_dir / "shap_top50.csv" if config.top_n == 50 else out_dir / f"shap_top{config.top_n}.csv"
-    plot_path = out_dir / "shap_summary.png"
-    npz_path = out_dir / "shap_values.npz"
+    csv_path = out_dir / f"shap_top{config.top_n}_{slug}.csv"
+    plot_path = out_dir / f"shap_summary_{slug}.png"
+    npz_path = out_dir / f"shap_values_{slug}.npz"
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
         top.to_csv(csv_path, index=False)

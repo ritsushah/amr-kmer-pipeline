@@ -23,7 +23,7 @@ A **whole-genome sequence** is the DNA of that isolate, written as the letters A
 This demo uses:
 
 - Organism: ***Mycobacterium tuberculosis*** (the bacterium that causes tuberculosis)
-- Drug: **isoniazid** (a first-line TB antibiotic)
+- Drugs: **isoniazid**, **rifampicin**, and **pyrazinamide** (three of the four first-line TB antibiotics). BV-BRC names rifampicin **rifampin**.
 
 ---
 
@@ -67,10 +67,10 @@ This project uses **k = 31**: each “word” is 31 letters long. That is long e
 
 ### Phenotype vs genotype
 
-- **Phenotype** = lab result (S or R for isoniazid)
+- **Phenotype** = lab result (S or R for one drug at a time)
 - **Genotype** = DNA
 
-The model never sees gene names. It only sees **k-mer counts**. Known TB isoniazid genes such as **katG** or **inhA** are *not* looked up in advance. If a k-mer from those genes happens to rank highly later, that would need extra work (for example BLAST) to prove. TreeSHAP does not do that proof for you.
+The model never sees gene names. It only sees **k-mer counts**. Known TB genes such as **katG** / **inhA** (isoniazid), **rpoB** (rifampicin), or **pncA** (pyrazinamide) are *not* looked up in advance. If a k-mer from those genes happens to rank highly later, that would need extra work (for example BLAST) to prove. TreeSHAP does not do that proof for you.
 
 ---
 
@@ -98,9 +98,9 @@ Most entries are counts. Many k-mers appear in almost every TB genome, so the ta
 
 **Why keep only 20,000 k-mers for training?** Twenty genomes and millions of columns is **p ≫ n** (far more features than samples). Fitting XGBoost on all columns ran the container out of memory. The code keeps the **20,000 k-mers with the highest variance** (the ones that differ most across isolates). That is a practical cap, not a biological filter.
 
-### Train (isoniazid labels)
+### Train (one drug at a time)
 
-Each genome ID is joined to its isoniazid S/R label. Duplicate lab rows are collapsed by majority vote. Then a classifier tries to predict R vs S from the 20,000 counts.
+Each genome ID is joined to that drug’s S/R label. Duplicate lab rows are collapsed by majority vote. Then a classifier tries to predict R vs S from the 20,000 counts. Isoniazid, rifampicin, and pyrazinamide are **separate** models on the **same** k-mer matrix. In this 20-genome download, isoniazid and rifampicin labels happen to match isolate-for-isolate, so those two models look the same; pyrazinamide does not. Details are in the README Results section.
 
 ### Explain (TreeSHAP)
 
@@ -133,18 +133,18 @@ With only 20 labeled genomes we cannot hold out a large test set. **Cross-valida
 
 **Stratified** means each fold keeps a similar S/R mix. There are 9 resistant genomes, so 10-fold CV is impossible (you cannot put a resistant genome in 10 disjoint test sets). The code **clamps to 9 folds**.
 
-**Out-of-fold (OOF)** predictions are those held-out guesses. Metrics in `metrics.json` are OOF, not “the model looking at genomes it already memorized” in the CV loop. (A final model is still fit on all 20 for SHAP.)
+**Out-of-fold (OOF)** predictions are those held-out guesses. Metrics in `metrics_{drug}.json` are OOF, not “the model looking at genomes it already memorized” in the CV loop. (A final model is still fit on all labeled genomes for that drug for SHAP.)
 
 ### Metrics (and why they are only a demo)
 
-| Idea | Plain meaning | This POC |
+| Idea | Plain meaning | This POC (INH / RIF) |
 |---|---|---|
-| **Accuracy** | Fraction of genomes guessed correctly | 12/20 = **60%** |
-| **Majority baseline** | Always guess the bigger class (here, susceptible) | 11/20 = **55%** |
-| **Balanced accuracy / F1** | Care about both S and R, not only overall percent | about **0.60** |
-| **ROC-AUC** | 0.5 ≈ coin flip; 1.0 = perfect ranking of R vs S | about **0.69** |
+| **Accuracy** | Fraction of genomes guessed correctly | 12/20 = **60%** (PZA: 12/19 ≈ **63%**) |
+| **Majority baseline** | Always guess the bigger class | INH/RIF 55% (S); PZA 53% (R) |
+| **Balanced accuracy / F1** | Care about both S and R, not only overall percent | about **0.60** (PZA ~0.63) |
+| **ROC-AUC** | 0.5 ≈ coin flip; 1.0 = perfect ranking of R vs S | about **0.69** (PZA ~0.73) |
 
-Sixty percent is only a little above 55%. AUC 0.69 is only modestly above chance. With 20 samples those numbers **jump around** if you change a few genomes. Do not treat them as “the model works in the clinic.”
+Those scores are only a little above the majority baseline. With ~20 samples they **jump around** if you change a few genomes. Do not treat them as “the model works in the clinic.” See the README for why INH and RIF match and PZA does not.
 
 ### TreeSHAP
 
@@ -154,18 +154,18 @@ Sixty percent is only a little above 55%. AUC 0.69 is only modestly above chance
 
 ## 6. How to read the outputs
 
-After a successful run you will see files under `data/outputs/` (they are not in git).
+After a successful run you will see files under `data/outputs/` (gitignored). The README [Results](README.md#results-20-genome-poc) section shows the committed confusion matrices.
 
 | File | What a beginner should look for |
 |---|---|
-| `metrics.json` | The table of OOF scores above |
-| `confusion_matrix.png` | Grid of true S/R vs predicted S/R (how many of each kind of mistake) |
-| `cv_predictions.csv` | One row per genome: true label, guessed label, probabilities |
-| `shap_top50.csv` | Top DNA words by mean \|SHAP\| — sequences, not gene names |
-| `shap_summary.png` | Bar chart of those top k-mers |
-| `models/xgb_isoniazid.json` | The saved XGBoost model |
+| `metrics_{drug}.json` | The table of OOF scores for one antibiotic |
+| `confusion_matrix_{drug}.png` | Grid of true S/R vs predicted S/R |
+| `cv_predictions_{drug}.csv` | One row per genome: true label, guessed label, probabilities |
+| `shap_top50_{drug}.csv` | Top DNA words by mean \|SHAP\| — sequences, not gene names |
+| `shap_summary_{drug}.png` | Bar chart of those top k-mers |
+| `models/xgb_{drug}.json` | The saved XGBoost model |
 
-If `data/outputs/` is empty, training did not finish (for example the container ran out of memory). See the README for the `--max-features` default that avoids that.
+`{drug}` is `isoniazid`, `rifampin`, or `pyrazinamide`. If `data/outputs/` is empty, training did not finish (for example the container ran out of memory). See the README for the `--max-features` default that avoids that.
 
 ---
 
@@ -173,7 +173,7 @@ If `data/outputs/` is empty, training did not finish (for example the container 
 
 - Run more than 20 genomes before trusting metrics.
 - Keep a **held-out test set** (or nested CV) so you are not only looking at OOF on a tiny cohort.
-- Try other drugs in the phenotype table; some have only one class and cannot be trained.
+- Try another BV-BRC species/drug from the README **Other pathogens** section; some drugs have only one class and cannot be trained.
 - Map top SHAP k-mers to genes (BLAST / known AMR catalogs) if you want biology, not just a ranking.
 - Learn why **p ≫ n** overfits: more columns than rows makes it easy to “memorize” noise.
 - Use [README.md](README.md) for Docker commands, file paths, and module details.

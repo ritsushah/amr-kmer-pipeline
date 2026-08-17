@@ -4,7 +4,7 @@ Modular, containerized pipeline that predicts antimicrobial resistance (AMR) phe
 
 New to the field? Start with [GETTING_STARTED.md](GETTING_STARTED.md).
 
-**This repository currently ships a 20-genome *Mycobacterium tuberculosis* proof of concept**, not a production or publication-grade resistance predictor.
+**This repository currently ships a 20-genome *Mycobacterium tuberculosis* proof of concept** for three first-line TB drugs (isoniazid, rifampicin, pyrazinamide), not a production or publication-grade resistance predictor.
 
 ## Architecture
 
@@ -24,6 +24,34 @@ flowchart LR
 | `src/model.py` | Label alignment, XGBoost, OOF metrics |
 | `src/interpret.py` | TreeSHAP, top-50 k-mer table and bar plot |
 
+## Results (20-genome POC)
+
+Same assemblies and the same k-mer matrix; **one binary classifier per drug**. Features are the **20,000** highest-variance 31-mers from **4,859,399** unique k-mers (full CSR ~655 MiB; unfiltered XGBoost OOMs in Docker, exit 137). CV is **9-fold** stratified (clamped from 10). BV-BRC spells rifampicin as **rifampin**; `--antibiotic rifampicin` maps to that name.
+
+| Drug | Clinical role | Labeled genomes | S / R | Majority baseline | OOF accuracy | Balanced acc. / macro F1 | ROC-AUC |
+|---|---|---|---|---|---|---|---|
+| **Isoniazid (INH)** | First-line; often *katG* / *inhA* in the literature | 20 | 11 / 9 | 55% | 12/20 = **60%** | ~0.60 | ~0.69 |
+| **Rifampicin (RIF)** | First-line; typically *rpoB* | 20 | 11 / 9 | 55% | 12/20 = **60%** | ~0.60 | ~0.69 |
+| **Pyrazinamide (PZA)** | First-line; often *pncA*; lab DST is noisy | 19 | 9 / 10 | 53% | 12/19 = **63%** | ~0.63 | ~0.73 |
+
+Always-guess-majority is the honest bar. These AUCs are only modestly above chance. With n≈20 and p=20,000 the numbers are **noisy and not generalizable**. Ethambutol (the fourth HRZE drug) is in the phenotype table but was not trained here.
+
+### Why INH and RIF look identical
+
+On this 20-isolate slice, **every isoniazid-resistant genome is also rifampicin-resistant**, and every INH-susceptible genome is RIF-susceptible (9 dual-resistant, 11 dual-susceptible). That is an **MDR vs fully susceptible** pattern, not mono-resistance. The label vector `y` is the same, the k-mer matrix is the same, and the random seed is the same, so the OOF predictions match. The model did **not** learn separate *katG* vs *rpoB* stories. A larger cohort with INH-only or RIF-only resistance would be required to see drug-specific k-mers.
+
+### Why PZA is the useful contrast
+
+PZA labels exist for **19/20** genomes (one isolate has no PZA phenotype). One remaining genome is **S to INH and RIF but R to PZA**. The majority class flips to resistant (10/19). OOF calls: **6** true S and **6** true R correct; **3** S predicted R and **4** R predicted S. That is still a tiny demo — PZA DST is hard in the lab too — but it shows the pipeline is **label-specific**: change `y`, keep the genomes, get a different classifier.
+
+![Out-of-fold confusion matrix for isoniazid](docs/figures/confusion_matrix_isoniazid.png)
+
+![Out-of-fold confusion matrix for rifampicin](docs/figures/confusion_matrix_rifampin.png)
+
+![Out-of-fold confusion matrix for pyrazinamide](docs/figures/confusion_matrix_pyrazinamide.png)
+
+TreeSHAP ranks k-mers **inside the 20k selected columns** for whichever drug you pass to `src.interpret`. High |SHAP| does **not** mean the 31-mer is *katG*, *rpoB*, *pncA*, or any known marker until you map sequences (BLAST / literature).
+
 ## Quickstart (Docker)
 
 Requires Docker Compose v2. `docker compose up` runs the **environment smoke test** (Python imports + a toy KMC job). Training and SHAP are separate `compose run` commands because they need the downloaded genomes.
@@ -40,7 +68,9 @@ Then, with network for Phase 1:
 docker compose run --rm pipeline python -m src.ingestion --species "Mycobacterium tuberculosis" --max-genomes 20
 docker compose run --rm pipeline python -m src.features --k 31
 docker compose run --rm pipeline python -m src.model --antibiotic isoniazid
-docker compose run --rm pipeline python -m src.interpret --top-n 50
+docker compose run --rm pipeline python -m src.model --antibiotic rifampicin
+docker compose run --rm pipeline python -m src.model --antibiotic pyrazinamide
+docker compose run --rm pipeline python -m src.interpret --antibiotic isoniazid --top-n 50
 ```
 
 On macOS, host `import xgboost` often fails without OpenMP (`brew install libomp`). Prefer the image.
@@ -53,21 +83,29 @@ mamba activate amr-kmer
 python -m pytest
 ```
 
-## What this POC actually measured
+## Other pathogens (CLI only)
 
-Cohort: **20** BV-BRC *M. tuberculosis* assemblies. Target: **isoniazid** (11 susceptible / 9 resistant after majority-vote collapse). Features: **20,000** highest-variance 31-mers from **4,859,399** unique k-mers (full matrix ~655 MiB CSR; unfiltered XGBoost OOMs in Docker, exit 137). CV: **9-fold** stratified (clamped from 10).
+The POC is TB, but the code is not TB-specific. `--species` and `--antibiotic` are BV-BRC names; KMC, XGBoost, and TreeSHAP stay the same. You do **not** need new modules for another **bacterium** that already has assemblies and S/I/R rows in BV-BRC.
 
-| Metric | OOF value |
+```bash
+docker compose run --rm pipeline python -m src.ingestion \
+  --species "Escherichia coli" --max-genomes 50
+docker compose run --rm pipeline python -m src.features --k 31
+docker compose run --rm pipeline python -m src.model --antibiotic ciprofloxacin
+```
+
+Illustrative pairs (not run in this repo; spellings must match BV-BRC):
+
+| Organism | Example `--antibiotic` |
 |---|---|
-| Accuracy | 12/20 = 60% |
-| Balanced accuracy / macro F1 | ~0.60 |
-| ROC-AUC | ~0.69 |
+| *Escherichia coli* | `ciprofloxacin`, `ceftriaxone` |
+| *Staphylococcus aureus* | `oxacillin`, `vancomycin` |
+| *Klebsiella pneumoniae* | `meropenem`, `ciprofloxacin` |
+| *Streptococcus pneumoniae* | `penicillin`, `erythromycin` |
 
-Always predicting susceptible would be **55%**. AUC 0.69 is only modestly above chance. With n=20 and p=20,000 these numbers are **noisy and not generalizable**. Use them to show the pipeline runs, not to claim a validated INH predictor.
+`--antibiotic rifampicin` is aliased to BV-BRC `rifampin`. Other synonyms are not mapped: if training says there are no phenotype rows, check the names in `data/raw/phenotypes.csv`. Training still needs **at least two classes** after majority-vote collapse.
 
-Confusion matrix (OOF): 7 true susceptible / 5 true resistant correct; 4+4 errors. See `data/outputs/confusion_matrix.png`.
-
-TreeSHAP ranks k-mers **inside the 20k selected columns**. High |SHAP| does **not** mean the 31-mer is katG, inhA, or any known marker until you map sequences (BLAST / literature). Treat `shap_top50.csv` as an interpretability demo.
+This is **bacterial WGS + lab AMR labels**, not a general disease/medication tool (not viruses, cancer panels, or hospital EHR MICs). k=31 is aimed at bacteria. A new species still needs enough balanced S/R genomes and RAM; `--max-features 20000` is the same OOM guard. The 20-genome TB metrics do not transfer.
 
 ## Data and artifacts
 
@@ -77,12 +115,13 @@ TreeSHAP ranks k-mers **inside the 20k selected columns**. High |SHAP| does **no
 | `data/raw/phenotypes.csv` | S/I/R panel |
 | `data/processed/kmer_matrix.npz` | CSR counts |
 | `data/processed/kmer_vocab.parquet` | k-mer strings + uint64 |
-| `data/outputs/metrics.json` | OOF metrics |
-| `data/outputs/models/xgb_isoniazid.json` | Full-data booster |
-| `data/outputs/shap_top50.csv` | Top k-mers by mean \|SHAP\| |
-| `data/outputs/shap_summary.png` | Bar plot |
+| `data/outputs/metrics_{drug}.json` | OOF metrics for one antibiotic |
+| `data/outputs/models/xgb_{drug}.json` | Full-data booster |
+| `data/outputs/shap_top50_{drug}.csv` | Top k-mers by mean \|SHAP\| |
+| `data/outputs/shap_summary_{drug}.png` | Bar plot |
+| `docs/figures/confusion_matrix_*.png` | Committed OOF confusion matrices (shown above) |
 
-`data/` contents are gitignored.
+`data/` contents are gitignored so a rerun does not dirty git. Small README figures live in `docs/figures/`. `{drug}` is `isoniazid`, `rifampin` (rifampicin), or `pyrazinamide`.
 
 ## Module notes
 
@@ -90,13 +129,13 @@ TreeSHAP ranks k-mers **inside the 20k selected columns**. High |SHAP| does **no
 
 **Features.** Canonical KMC (`-fm -ci1`, no `-b`), k=31. Resume via existing dumps.
 
-**Model.** Majority-vote duplicate (genome, drug) rows. `XGBClassifier(tree_method=hist)`. Default `--max-features 20000`.
+**Model.** Majority-vote duplicate (genome, drug) rows. `XGBClassifier(tree_method=hist)`. Default `--max-features 20000`. `--antibiotic rifampicin` is stored as BV-BRC `rifampin`.
 
 **Interpret.** Rebuilds the same dense 20×20k matrix, `shap.TreeExplainer`, top 50 by mean |SHAP|.
 
 ```bash
 python -m src.interpret --antibiotic isoniazid --top-n 50
-head data/outputs/shap_top50.csv
+head data/outputs/shap_top50_isoniazid.csv
 ```
 
 ## Image design

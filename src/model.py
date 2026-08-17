@@ -82,14 +82,26 @@ class TrainingSummary:
     model_path: Path
 
 
+# BV-BRC uses US spellings; accept common clinical synonyms.
+ANTIBIOTIC_ALIASES = {
+    "rifampicin": "rifampin",
+}
+
+
 def normalize_antibiotic_name(name: str) -> str:
     """Lowercase and unify spaces/underscores to hyphens."""
     return " ".join(name.strip().lower().replace("_", "-").replace("-", " ").split()).replace(" ", "-")
 
 
+def canonicalize_antibiotic(name: str) -> str:
+    """Normalize spelling, then map synonyms onto BV-BRC antibiotic names."""
+    normalized = normalize_antibiotic_name(name)
+    return ANTIBIOTIC_ALIASES.get(normalized, normalized)
+
+
 def slugify_antibiotic(name: str) -> str:
-    """Filesystem-safe antibiotic token."""
-    slug = normalize_antibiotic_name(name)
+    """Filesystem-safe antibiotic token (after synonym mapping)."""
+    slug = canonicalize_antibiotic(name)
     return "".join(char if char.isalnum() or char in "-_" else "_" for char in slug) or "antibiotic"
 
 
@@ -146,8 +158,8 @@ def load_phenotype_labels(phenotypes_path: Path, antibiotic: str) -> tuple[dict[
     if "resistant_phenotype" not in frame.columns:
         raise ModelError("phenotypes table must include resistant_phenotype")
 
-    target = normalize_antibiotic_name(antibiotic)
-    names = frame["antibiotic"].astype(str).map(normalize_antibiotic_name)
+    target = canonicalize_antibiotic(antibiotic)
+    names = frame["antibiotic"].astype(str).map(canonicalize_antibiotic)
     subset = frame.loc[names == target].copy()
     if subset.empty:
         available = sorted(set(names.dropna().tolist()))
@@ -450,6 +462,7 @@ def plot_confusion_matrix(
     y_pred: np.ndarray,
     class_names: list[str],
     destination: Path,
+    title: str = "Out-of-fold confusion matrix",
 ) -> None:
     """Write a confusion-matrix heatmap PNG."""
     labels = list(range(len(class_names)))
@@ -464,7 +477,7 @@ def plot_confusion_matrix(
         yticklabels=class_names,
         ylabel="True label",
         xlabel="Predicted label",
-        title="Out-of-fold confusion matrix",
+        title=title,
     )
     thresh = float(matrix.max()) / 2.0 if matrix.size else 0.0
     for row in range(matrix.shape[0]):
@@ -551,15 +564,15 @@ def write_training_artifacts(
     slug = slugify_antibiotic(antibiotic)
     class_names = [index_to_class[i] for i in sorted(index_to_class)]
     paths = {
-        "metrics": out_dir / "metrics.json",
-        "predictions": out_dir / "cv_predictions.csv",
-        "confusion_matrix": out_dir / "confusion_matrix.png",
-        "label_map": out_dir / "label_map.json",
+        "metrics": out_dir / f"metrics_{slug}.json",
+        "predictions": out_dir / f"cv_predictions_{slug}.csv",
+        "confusion_matrix": out_dir / f"confusion_matrix_{slug}.png",
+        "label_map": out_dir / f"label_map_{slug}.json",
         "model": models_dir / f"xgb_{slug}.json",
-        "selected_columns": out_dir / "selected_feature_indices.npy",
+        "selected_columns": out_dir / f"selected_feature_indices_{slug}.npy",
     }
     payload = {
-        "antibiotic": antibiotic,
+        "antibiotic": canonicalize_antibiotic(antibiotic),
         "n_samples": int(y_true.size),
         "n_features": int(n_features),
         "n_features_original": int(n_features_original),
@@ -578,7 +591,13 @@ def write_training_artifacts(
     try:
         paths["metrics"].write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         paths["label_map"].write_text(
-            json.dumps({"antibiotic": antibiotic, "index_to_class": {str(i): n for i, n in index_to_class.items()}}, indent=2)
+            json.dumps(
+                {
+                    "antibiotic": canonicalize_antibiotic(antibiotic),
+                    "index_to_class": {str(i): n for i, n in index_to_class.items()},
+                },
+                indent=2,
+            )
             + "\n",
             encoding="utf-8",
         )
@@ -598,7 +617,13 @@ def write_training_artifacts(
         np.save(paths["selected_columns"], selected_columns)
     except OSError as exc:
         raise ModelError(f"Failed to write training artifacts under {out_dir}: {exc}") from exc
-    plot_confusion_matrix(y_true, y_pred, class_names, paths["confusion_matrix"])
+    plot_confusion_matrix(
+        y_true,
+        y_pred,
+        class_names,
+        paths["confusion_matrix"],
+        title=f"Out-of-fold confusion matrix ({canonicalize_antibiotic(antibiotic)})",
+    )
     log_event(
         LOGGER,
         logging.INFO,

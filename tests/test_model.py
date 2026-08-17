@@ -21,6 +21,7 @@ from src.model import (  # noqa: E402
     ModelConfig,
     ModelError,
     align_matrix_to_labels,
+    canonicalize_antibiotic,
     clamp_n_splits,
     collapse_duplicate_labels,
     compute_metrics,
@@ -38,6 +39,12 @@ def test_normalize_antibiotic_name() -> None:
     assert normalize_antibiotic_name("Isoniazid") == "isoniazid"
     assert normalize_antibiotic_name("para_aminosalicylic_acid") == "para-aminosalicylic-acid"
     assert normalize_antibiotic_name("para-aminosalicylic acid") == "para-aminosalicylic-acid"
+
+
+def test_canonicalize_rifampicin_alias() -> None:
+    assert canonicalize_antibiotic("Rifampicin") == "rifampin"
+    assert canonicalize_antibiotic("rifampin") == "rifampin"
+    assert slugify_antibiotic("rifampicin") == "rifampin"
 
 
 def test_slugify_antibiotic() -> None:
@@ -130,6 +137,20 @@ def test_load_phenotype_labels_filters_antibiotic(tmp_path: Path) -> None:
     assert index_to_class[1] == "Resistant"
 
 
+def test_load_phenotype_labels_accepts_rifampicin_alias(tmp_path: Path) -> None:
+    path = tmp_path / "pheno.csv"
+    pd.DataFrame(
+        {
+            "genome_id": ["1.1", "2.2"],
+            "antibiotic": ["rifampin", "rifampin"],
+            "resistant_phenotype": ["Resistant", "Susceptible"],
+        }
+    ).to_csv(path, index=False)
+    labels, index_to_class, _counts = load_phenotype_labels(path, "Rifampicin")
+    assert labels == {"1.1": 1, "2.2": 0}
+    assert index_to_class[1] == "Resistant"
+
+
 def test_load_phenotype_labels_rejects_single_class(tmp_path: Path) -> None:
     path = tmp_path / "pheno.csv"
     pd.DataFrame(
@@ -199,16 +220,16 @@ def test_run_training_writes_artifacts(tmp_path: Path) -> None:
     )
     assert summary.n_samples == 20
     assert summary.n_features == 8
-    assert (out_dir / "metrics.json").is_file()
-    assert (out_dir / "cv_predictions.csv").is_file()
-    assert (out_dir / "confusion_matrix.png").is_file()
-    assert (out_dir / "label_map.json").is_file()
+    assert (out_dir / "metrics_isoniazid.json").is_file()
+    assert (out_dir / "cv_predictions_isoniazid.csv").is_file()
+    assert (out_dir / "confusion_matrix_isoniazid.png").is_file()
+    assert (out_dir / "label_map_isoniazid.json").is_file()
     assert summary.model_path.is_file()
-    payload = json.loads((out_dir / "metrics.json").read_text(encoding="utf-8"))
+    payload = json.loads((out_dir / "metrics_isoniazid.json").read_text(encoding="utf-8"))
     assert payload["antibiotic"] == "isoniazid"
     assert "f1_macro" in payload["metrics"]
     assert "roc_auc" in payload["metrics"]
-    preds = pd.read_csv(out_dir / "cv_predictions.csv")
+    preds = pd.read_csv(out_dir / "cv_predictions_isoniazid.csv")
     assert len(preds) == 20
     assert "prob_Resistant" in preds.columns
 
