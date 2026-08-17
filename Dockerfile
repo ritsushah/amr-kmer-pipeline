@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1
 # Multi-stage image: Bioconda KMC binaries + slim Python 3.11 runtime.
+# KMC from conda-forge is linked against a newer libstdc++ than Debian
+# Bookworm ships (GLIBCXX_3.4.32). Copy the conda C++ runtime next to the
+# binaries; ldd must run against the *conda* copies so RPATH resolves.
 
 FROM mambaorg/micromamba:1.5.10 AS kmc-builder
 
@@ -15,12 +18,17 @@ RUN apt-get update \
     && cp /opt/conda/bin/kmc /opt/kmc/bin/kmc \
     && cp /opt/conda/bin/kmc_tools /opt/kmc/bin/kmc_tools \
     && if [ -x /opt/conda/bin/kmc_dump ]; then cp /opt/conda/bin/kmc_dump /opt/kmc/bin/kmc_dump; fi \
-    && for binary in /opt/kmc/bin/kmc*; do \
-         ldd "${binary}" \
-           | awk '/\/opt\/conda\// {print $3}' \
-           | while read -r lib; do \
-               if [ -n "${lib}" ] && [ -f "${lib}" ]; then cp -n "${lib}" /opt/kmc/lib/; fi; \
-             done; \
+    && for soname in libstdc++.so libgcc_s.so libgomp.so libz.so; do \
+         cp -a /opt/conda/lib/${soname}* /opt/kmc/lib/ 2>/dev/null || true; \
+       done \
+    && for binary in /opt/conda/bin/kmc /opt/conda/bin/kmc_tools /opt/conda/bin/kmc_dump; do \
+         if [ -x "${binary}" ]; then \
+           ldd "${binary}" \
+             | awk '/\/opt\/conda\// {print $3}' \
+             | while read -r lib; do \
+                 if [ -n "${lib}" ] && [ -f "${lib}" ]; then cp -a "${lib}" /opt/kmc/lib/; fi; \
+               done; \
+         fi; \
        done
 
 
@@ -41,6 +49,15 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=kmc-builder /opt/kmc /opt/kmc
+
+RUN output="$(/opt/kmc/bin/kmc 2>&1 || true)" \
+    && printf '%s\n' "${output}" \
+    && if printf '%s\n' "${output}" | grep -q 'GLIBCXX'; then \
+         echo "KMC libstdc++ ABI mismatch; conda runtime libs were not copied" >&2; \
+         ls -l /opt/kmc/lib >&2; \
+         ldd /opt/kmc/bin/kmc >&2 || true; \
+         exit 1; \
+       fi
 
 WORKDIR /app
 

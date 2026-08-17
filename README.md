@@ -1,94 +1,117 @@
 # AMR K-mer Pipeline
 
-Modular, containerized pipeline for predicting antimicrobial resistance (AMR) phenotypes from bacterial whole-genome sequences. Features are canonical k-mers extracted with [KMC](https://github.com/refresh-bio/KMC); labels and FASTA assemblies come from [BV-BRC](https://www.bv-brc.org/).
+Modular, containerized pipeline that predicts antimicrobial resistance (AMR) phenotypes from bacterial whole-genome sequences. Canonical k-mers are counted with [KMC](https://github.com/refresh-bio/KMC); genomes and laboratory S/I/R labels come from [BV-BRC](https://www.bv-brc.org/). An XGBoost classifier is evaluated with stratified cross-validation; TreeSHAP ranks the most attributed k-mers.
 
-This repository is being built **phase by phase**. Phase 0 covers environment, Docker, and a smoke test only.
+New to the field? Start with [GETTING_STARTED.md](GETTING_STARTED.md).
 
-## Architecture (target)
+**This repository currently ships a 20-genome *Mycobacterium tuberculosis* proof of concept**, not a production or publication-grade resistance predictor.
 
-```
-BV-BRC API/FTP  -->  data/raw/*.fna + phenotypes
-                         |
-                         v
-                   KMC (k=31)  -->  sparse k-mer matrix
-                         |
-                         v
-              XGBoost + 10-fold CV  -->  data/outputs/models
-                         |
-                         v
-                    TreeSHAP  -->  top predictive k-mers
+## Architecture
+
+```mermaid
+flowchart LR
+  A[BV-BRC Data API] --> B[data/raw<br/>FASTA + phenotypes]
+  B --> C[KMC k=31<br/>canonical counts]
+  C --> D[CSR k-mer matrix]
+  D --> E[XGBoost<br/>stratified CV]
+  E --> F[TreeSHAP<br/>top 50 k-mers]
 ```
 
-| Module | Status | Responsibility |
-|---|---|---|
-| `src/ingestion.py` | Phase 1 | BV-BRC fetch, rate-limit, resume |
-| `src/features.py` | Phase 2 | KMC wrap, sparse/Parquet matrix |
-| `src/model.py` | Phase 3 | XGBoost, stratified 10-fold CV |
-| `src/interpret.py` | Phase 4 | SHAP attribution |
-| `run_pipeline.py` | later | CLI entrypoint |
+| Module | Role |
+|---|---|
+| `src/ingestion.py` | BV-BRC `genome_amr` query, FASTA download, resume |
+| `src/features.py` | KMC subprocess, sparse matrix + vocab |
+| `src/model.py` | Label alignment, XGBoost, OOF metrics |
+| `src/interpret.py` | TreeSHAP, top-50 k-mer table and bar plot |
 
-## Repository layout
+## Quickstart (Docker)
 
-```
-amr-kmer-pipeline/
-├── data/raw, processed, outputs   # gitignored artifacts
-├── src/                           # Python package (stub in Phase 0)
-├── tests/
-├── scripts/smoke_test.sh          # in-container KMC + Python check
-├── Dockerfile                     # multi-stage: Bioconda KMC + Python 3.11
-├── docker-compose.yml
-├── requirements.txt
-└── environment.yml                # optional local conda/mamba env
-```
-
-## Prerequisites
-
-- Docker Engine + Docker Compose v2
-- Optional on the host: Python 3.10+ and pytest (layout tests only)
-
-## Quickstart (Phase 0)
-
-Build the image and run the smoke test:
+Requires Docker Compose v2. `docker compose up` runs the **environment smoke test** (Python imports + a toy KMC job). Training and SHAP are separate `compose run` commands because they need the downloaded genomes.
 
 ```bash
 docker compose up --build
 ```
 
-Equivalent one-shot run:
+Expected log line: `Phase 0 smoke test passed`.
+
+Then, with network for Phase 1:
 
 ```bash
-docker compose run --rm pipeline bash scripts/smoke_test.sh
+docker compose run --rm pipeline python -m src.ingestion --species "Mycobacterium tuberculosis" --max-genomes 20
+docker compose run --rm pipeline python -m src.features --k 31
+docker compose run --rm pipeline python -m src.model --antibiotic isoniazid
+docker compose run --rm pipeline python -m src.interpret --top-n 50
 ```
 
-The smoke test:
+On macOS, host `import xgboost` often fails without OpenMP (`brew install libomp`). Prefer the image.
 
-1. Imports `pandas`, `numpy`, `sklearn`, `xgboost`, `shap`, `requests`, `pyarrow`, and `matplotlib`
-2. Resolves `kmc` and `kmc_tools` on `PATH`
-3. Counts 21-mers on a tiny synthetic FASTA (`-ci1`)
-4. Dumps the KMC database and asserts a non-empty k-mer table
-
-Host-side layout tests (no Docker, no KMC required):
-
-```bash
-python -m pytest tests/test_smoke.py
-```
-
-## Image design
-
-1. **`kmc-builder`** — `micromamba` installs `kmc` from Bioconda, then copies `kmc` / `kmc_tools` plus conda-linked shared libraries into `/opt/kmc`.
-2. **`runtime`** — `python:3.11-slim-bookworm` installs `requirements.txt`, copies `/opt/kmc`, and runs as a non-root user.
-
-Local development without Docker can use:
+Local conda (optional):
 
 ```bash
 mamba env create -f environment.yml
 mamba activate amr-kmer
+python -m pytest
 ```
 
-## Verification checklist
+## What this POC actually measured
 
-- [ ] `docker compose up --build` finishes with `Phase 0 smoke test passed`
-- [ ] `kmc` and `kmc_tools` are on `PATH` inside the container
-- [ ] Python scientific stack imports succeed inside the container
+Cohort: **20** BV-BRC *M. tuberculosis* assemblies. Target: **isoniazid** (11 susceptible / 9 resistant after majority-vote collapse). Features: **20,000** highest-variance 31-mers from **4,859,399** unique k-mers (full matrix ~655 MiB CSR; unfiltered XGBoost OOMs in Docker, exit 137). CV: **9-fold** stratified (clamped from 10).
 
-Do not proceed to Phase 1 until this checklist is confirmed.
+| Metric | OOF value |
+|---|---|
+| Accuracy | 12/20 = 60% |
+| Balanced accuracy / macro F1 | ~0.60 |
+| ROC-AUC | ~0.69 |
+
+Always predicting susceptible would be **55%**. AUC 0.69 is only modestly above chance. With n=20 and p=20,000 these numbers are **noisy and not generalizable**. Use them to show the pipeline runs, not to claim a validated INH predictor.
+
+Confusion matrix (OOF): 7 true susceptible / 5 true resistant correct; 4+4 errors. See `data/outputs/confusion_matrix.png`.
+
+TreeSHAP ranks k-mers **inside the 20k selected columns**. High |SHAP| does **not** mean the 31-mer is katG, inhA, or any known marker until you map sequences (BLAST / literature). Treat `shap_top50.csv` as an interpretability demo.
+
+## Data and artifacts
+
+| Path | Contents |
+|---|---|
+| `data/raw/fasta/{genome_id}.fna` | Contig FASTA |
+| `data/raw/phenotypes.csv` | S/I/R panel |
+| `data/processed/kmer_matrix.npz` | CSR counts |
+| `data/processed/kmer_vocab.parquet` | k-mer strings + uint64 |
+| `data/outputs/metrics.json` | OOF metrics |
+| `data/outputs/models/xgb_isoniazid.json` | Full-data booster |
+| `data/outputs/shap_top50.csv` | Top k-mers by mean \|SHAP\| |
+| `data/outputs/shap_summary.png` | Bar plot |
+
+`data/` contents are gitignored.
+
+## Module notes
+
+**Ingestion.** Public BV-BRC Data API (`genome_amr`, cursor pagination). FASTA from `/api/genome_sequence` first; HTTPS FTP is a short-timeout fallback.
+
+**Features.** Canonical KMC (`-fm -ci1`, no `-b`), k=31. Resume via existing dumps.
+
+**Model.** Majority-vote duplicate (genome, drug) rows. `XGBClassifier(tree_method=hist)`. Default `--max-features 20000`.
+
+**Interpret.** Rebuilds the same dense 20×20k matrix, `shap.TreeExplainer`, top 50 by mean |SHAP|.
+
+```bash
+python -m src.interpret --antibiotic isoniazid --top-n 50
+head data/outputs/shap_top50.csv
+```
+
+## Image design
+
+1. **kmc-builder** — micromamba installs Bioconda `kmc` and copies binaries plus conda-forge `libstdc++` (`GLIBCXX_3.4.32` on ARM/Bookworm).
+2. **runtime** — `python:3.11-slim-bookworm`, pip `requirements.txt`, non-root user.
+
+## Tests
+
+```bash
+python -m pytest tests/test_smoke.py tests/test_ingestion.py tests/test_features.py tests/test_model.py tests/test_interpret.py
+```
+
+HTTP and KMC are mocked. Full XGBoost/SHAP fits skip on hosts without OpenMP.
+
+## License / citation
+
+BV-BRC and KMC are third-party resources; follow their terms. Cite BV-BRC and KMC if you publish analyses derived from this pipeline.

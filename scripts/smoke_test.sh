@@ -55,6 +55,11 @@ for binary in kmc kmc_tools; do
   log "INFO" "${binary} resolved to $(command -v "${binary}")"
 done
 
+KMC_PROBE="$(kmc 2>&1 || true)"
+if printf '%s\n' "${KMC_PROBE}" | grep -q 'GLIBCXX'; then
+  fail "KMC libstdc++ ABI mismatch (GLIBCXX). Rebuild: docker compose build --no-cache"
+fi
+
 WORK_DIR="$(mktemp -d /tmp/kmc_smoke.XXXXXX)"
 FASTA="${WORK_DIR}/toy.fna"
 KMC_DB="${WORK_DIR}/toy_kmc"
