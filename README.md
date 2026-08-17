@@ -44,11 +44,7 @@ On this 20-isolate slice, **every isoniazid-resistant genome is also rifampicin-
 
 PZA labels exist for **19/20** genomes (one isolate has no PZA phenotype). One remaining genome is **S to INH and RIF but R to PZA**. The majority class flips to resistant (10/19). OOF calls: **6** true S and **6** true R correct; **3** S predicted R and **4** R predicted S. That is still a tiny demo — PZA DST is hard in the lab too — but it shows the pipeline is **label-specific**: change `y`, keep the genomes, get a different classifier.
 
-![Out-of-fold confusion matrix for isoniazid](docs/figures/confusion_matrix_isoniazid.png)
-
-![Out-of-fold confusion matrix for rifampicin](docs/figures/confusion_matrix_rifampin.png)
-
-![Out-of-fold confusion matrix for pyrazinamide](docs/figures/confusion_matrix_pyrazinamide.png)
+Confusion-matrix plots: [docs/RESULTS.md](docs/RESULTS.md).
 
 TreeSHAP ranks k-mers **inside the 20k selected columns** for whichever drug you pass to `src.interpret`. High |SHAP| does **not** mean the 31-mer is *katG*, *rpoB*, *pncA*, or any known marker until you map sequences (BLAST / literature).
 
@@ -119,9 +115,9 @@ This is **bacterial WGS + lab AMR labels**, not a general disease/medication too
 | `data/outputs/models/xgb_{drug}.json` | Full-data booster |
 | `data/outputs/shap_top50_{drug}.csv` | Top k-mers by mean \|SHAP\| |
 | `data/outputs/shap_summary_{drug}.png` | Bar plot |
-| `docs/figures/confusion_matrix_*.png` | Committed OOF confusion matrices (shown above) |
+| `docs/RESULTS.md` | Confusion-matrix plots for the three POC drugs |
 
-`data/` contents are gitignored so a rerun does not dirty git. Small README figures live in `docs/figures/`. `{drug}` is `isoniazid`, `rifampin` (rifampicin), or `pyrazinamide`.
+`data/` contents are gitignored so a rerun does not dirty git. Small plots live in `docs/figures/` and are linked from [docs/RESULTS.md](docs/RESULTS.md). `{drug}` is `isoniazid`, `rifampin` (rifampicin), or `pyrazinamide`.
 
 ## Module notes
 

@@ -154,7 +154,7 @@ Those scores are only a little above the majority baseline. With ~20 samples the
 
 ## 6. How to read the outputs
 
-After a successful run you will see files under `data/outputs/` (gitignored). The README [Results](README.md#results-20-genome-poc) section shows the committed confusion matrices.
+After a successful run you will see files under `data/outputs/` (gitignored). The README [Results](README.md#results-20-genome-poc) table summarizes scores; [docs/RESULTS.md](docs/RESULTS.md) has the confusion-matrix plots.
 
 | File | What a beginner should look for |
 |---|---|
